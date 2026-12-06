@@ -199,10 +199,6 @@
           <div id="progressBar" class="h-full bg-gradient-to-r from-ifma-greenDeep to-ifma-green rounded-full transition-all duration-300" style="width: 0%"></div>
         </div>
       </div>
-      <div class="flex items-center gap-2 text-xs text-slate-600 bg-red-50/70 border border-ifma-red/20 px-3 py-2 rounded-xl">
-        <span class="w-2.5 h-2.5 rounded-full bg-ifma-red shrink-0"></span>
-        <span>Marque qualquer etapa para aplicar a <strong class="text-ifma-red">linha taxada vermelha</strong> (ativa também no PDF).</span>
-      </div>
     </div>
   </div>
 
@@ -533,7 +529,7 @@
       processLink: '',
       object: 'Equipamentos audiovisuais TR 90/2026',
       requester: 'IFMA/PFR/DDE',
-      instructions: 'Marque cada caixa ao concluir a etapa (no PDF gerado, use Adobe Reader ou Foxit para riscar com a tarja vermelha). Anexe no SUAP na ordem e, por último, despache ao DAP.',
+      instructions: 'O PDF é gerado limpo, sem nenhuma tarja. Marque cada caixa no Adobe Reader ou Foxit ao concluir a etapa, para riscar com a tarja vermelha. Anexe no SUAP na ordem e, por último, despache ao DAP.',
       dispatchTitle: 'SUGESTÃO DE DESPACHO AO DAP',
       dispatchText: 'O objeto da contratação consiste na aquisição de três equipamentos audiovisuais autônomos e de pronto uso descritas no Termo de Referência 90/2026, destinados a suprir as necessidades de sonorização, captação de voz e projeção de imagens digitais como apoio aos encontros presenciais obrigatórios do Curso Técnico em Informática Subsequente, ofertado na modalidade a distância pelo ProEaD/IFMA nos polos de Porto Franco, Campestre e Governador Edson Lobão. Trata-se de bens comuns, com padrões de desempenho e qualidade objetivamente definidos mediante especificações usuais de mercado (art. 6°, XIII, da Lei nº 14.133/2021), funcionalmente independentes e de pronta entrega. O valor total estimado é de R$ 6.162,58, apurado em observância ao art. 23 da Lei nº 14.133/2021 e à Instrução Normativa SEGES/ME nº 65/2021, conforme o relatório de pesquisa de preços constante nos autos. Portanto, encaminhamos ao setor de Diretor de Administração - DAP, para análise e demais trâmites que se fizerem necessários quanto ao atendimento do pleito.',
       footer: 'INSTITUTO FEDERAL DE EDUCAÇÃO, CIÊNCIA E TECNOLOGIA DO MARANHÃO',
@@ -1273,6 +1269,37 @@
       const white = rgb(1, 1, 1);
       const softBg = rgb(0.96, 0.97, 0.96);
 
+      // Quebra um texto em linhas pela largura real da fonte (preserva
+      // parágrafos). É a base da correção "sem corte": nenhum texto do PDF
+      // é mais truncado com "…" — a caixa/linha cresce conforme o texto.
+      function wrapText(text, f, size, maxW) {
+        const out = [];
+        String(text).split(/\r?\n/).forEach((para) => {
+          const words = para.split(/\s+/).filter(Boolean);
+          if (!words.length) { out.push(''); return; }
+          let line = '';
+          words.forEach((w) => {
+            const test = line ? line + ' ' + w : w;
+            if (f.widthOfTextAtSize(test, size) <= maxW) {
+              line = test;
+            } else {
+              if (line) out.push(line);
+              // Palavra maior que a linha: quebra por caracteres
+              let rest = w;
+              while (f.widthOfTextAtSize(rest, size) > maxW) {
+                let n = rest.length - 1;
+                while (n > 1 && f.widthOfTextAtSize(rest.slice(0, n), size) > maxW) n--;
+                out.push(rest.slice(0, n));
+                rest = rest.slice(n);
+              }
+              line = rest;
+            }
+          });
+          out.push(line);
+        });
+        return out;
+      }
+
       // ---------- Cabeçalho com logo oficial IFMA ----------
       // Faixa superior branca para a marca oficial
       const headerBandH = 72;
@@ -1332,8 +1359,13 @@
         size: 8, font, color: lightSlate
       });
 
-      // Barra de título institucional (verde)
-      const titleBarH = 36;
+      // Barra de título institucional (verde) — cresce se o título ou o
+      // subtítulo precisarem de mais de uma linha; nada é cortado aqui.
+      const titleLines = wrapText(state.title || 'CHECKLIST', fontBold, 12, contentWidth - 16);
+      const subtitleLines = wrapText(state.subtitle || '', font, 8, contentWidth - 16);
+      const titleBarH = 36
+        + (titleLines.length - 1) * 12
+        + (state.subtitle ? (subtitleLines.length - 1) * 11 : 0);
       page.drawRectangle({
         x: 0, y: pageHeight - headerBandH - titleBarH,
         width: pageWidth, height: titleBarH,
@@ -1344,39 +1376,52 @@
         width: 5, height: titleBarH,
         color: red
       });
-      page.drawText(state.title || 'CHECKLIST', {
-        x: margin, y: pageHeight - headerBandH - 16,
-        size: 12, font: fontBold, color: white
+      titleLines.forEach((ln, i) => {
+        page.drawText(ln, {
+          x: margin, y: pageHeight - headerBandH - 16 - i * 12,
+          size: 12, font: fontBold, color: white
+        });
       });
-      page.drawText(state.subtitle || '', {
-        x: margin, y: pageHeight - headerBandH - 28,
-        size: 8, font, color: rgb(0.75, 0.9, 0.8)
+      subtitleLines.forEach((ln, i) => {
+        if (!ln) return;
+        page.drawText(ln, {
+          x: margin, y: pageHeight - headerBandH - 28 - (titleLines.length - 1) * 12 - i * 11,
+          size: 8, font, color: rgb(0.75, 0.9, 0.8)
+        });
       });
 
       y = pageHeight - headerBandH - titleBarH - 14;
 
       // ---------- Metadados (Processo + Requisitante | Objeto em linha completa) ----------
-      const metaH = 68;
+      // Sem corte: processo, requisitante e objeto são quebrados em quantas
+      // linhas forem necessárias e a caixa cresce na vertical junto.
+      const halfW = contentWidth / 2;
+      const procLines = wrapText(state.processNumber || '—', fontBold, 9, halfW - 16);
+      const reqLines = wrapText(state.requester || '—', fontBold, 9, halfW - 16);
+      const objLines = wrapText(state.object || '—', fontBold, 9, contentWidth - 16);
+      const firstRowLines = Math.max(procLines.length, reqLines.length);
+      const objLabelOff = 44 + (firstRowLines - 1) * 12;
+      const objValueOff = objLabelOff + 14;
+      const metaH = objValueOff + (objLines.length - 1) * 12 + 10;
       page.drawRectangle({
         x: margin, y: y - metaH,
         width: contentWidth, height: metaH,
         color: softBg, borderColor: rgb(0.85, 0.87, 0.9), borderWidth: 0.5
       });
 
-      const halfW = contentWidth / 2;
       // Processo
       page.drawText('PROCESSO SUAP N°', {
         x: margin + 8, y: y - 14, size: 7, font: fontBold, color: lightSlate
       });
-      const procVal = (state.processNumber || '—');
-      const procDisplay = procVal.length > 40 ? procVal.slice(0, 38) + '…' : procVal;
       const procLink = getProcessLink();
       const procColor = procLink ? rgb(0.05, 0.35, 0.75) : slate;
-      page.drawText(procDisplay, {
-        x: margin + 8, y: y - 28, size: 9, font: fontBold, color: procColor
+      procLines.forEach((ln, i) => {
+        page.drawText(ln, {
+          x: margin + 8, y: y - 28 - i * 12, size: 9, font: fontBold, color: procColor
+        });
       });
       if (procLink) {
-        const procW = fontBold.widthOfTextAtSize(procDisplay, 9);
+        const procW = fontBold.widthOfTextAtSize(procLines[0] || '', 9);
         page.drawLine({
           start: { x: margin + 8, y: y - 29.5 },
           end: { x: margin + 8 + procW, y: y - 29.5 },
@@ -1403,46 +1448,49 @@
       page.drawText('REQUISITANTE', {
         x: margin + halfW + 8, y: y - 14, size: 7, font: fontBold, color: lightSlate
       });
-      const reqVal = (state.requester || '—');
-      page.drawText(reqVal.length > 40 ? reqVal.slice(0, 38) + '…' : reqVal, {
-        x: margin + halfW + 8, y: y - 28, size: 9, font: fontBold, color: slate
+      reqLines.forEach((ln, i) => {
+        page.drawText(ln, {
+          x: margin + halfW + 8, y: y - 28 - i * 12, size: 9, font: fontBold, color: slate
+        });
       });
-      // Objeto (largura total — não corta)
+      // Objeto (largura total, quantas linhas forem necessárias)
       page.drawText('OBJETO', {
-        x: margin + 8, y: y - 44, size: 7, font: fontBold, color: lightSlate
+        x: margin + 8, y: y - objLabelOff, size: 7, font: fontBold, color: lightSlate
       });
-      const objVal = (state.object || '—');
-      const objDisplay = objVal.length > 95 ? objVal.slice(0, 93) + '…' : objVal;
-      page.drawText(objDisplay, {
-        x: margin + 8, y: y - 58, size: 9, font: fontBold, color: slate
+      objLines.forEach((ln, i) => {
+        page.drawText(ln, {
+          x: margin + 8, y: y - objValueOff - i * 12, size: 9, font: fontBold, color: slate
+        });
       });
 
       y -= metaH + 12;
 
-      // Instruções
+      // Instruções — também sem corte: quebra em linhas e a caixa cresce.
       if (state.instructions) {
+        const instrLines = wrapText(state.instructions, font, 8, contentWidth - 16);
+        const instrH = 36 + (instrLines.length - 1) * 11;
         page.drawRectangle({
-          x: margin, y: y - 36,
-          width: contentWidth, height: 36,
+          x: margin, y: y - instrH,
+          width: contentWidth, height: instrH,
           color: rgb(0.925, 0.97, 0.94),
           borderColor: rgb(0.7, 0.85, 0.75), borderWidth: 0.5
         });
         page.drawText('COMO USAR:', {
           x: margin + 8, y: y - 12, size: 7, font: fontBold, color: green
         });
-        const instr = state.instructions.length > 110
-          ? state.instructions.slice(0, 108) + '…'
-          : state.instructions;
-        page.drawText(instr, {
-          x: margin + 8, y: y - 26, size: 8, font, color: slate
+        instrLines.forEach((ln, i) => {
+          if (!ln) return;
+          page.drawText(ln, {
+            x: margin + 8, y: y - 26 - i * 11, size: 8, font, color: slate
+          });
         });
-        y -= 48;
+        y -= instrH + 12;
       }
 
       // ---------- Etapas e Itens (com checkboxes interativos) ----------
       const form = pdfDoc.getForm();
       let globalSeq = 1;
-      const interactivePairs = []; // {chk, stk, done}
+      const interactivePairs = []; // {chk, stkNames[]} — PDF sempre sai limpo: done nunca é levado para o PDF
 
       function ensureSpace(needed) {
         if (y - needed < 50) {
@@ -1461,79 +1509,102 @@
       }
 
       state.stages.forEach((stage, sIdx) => {
-        ensureSpace(40);
+        // Cabeçalho da etapa — sem corte: o título quebra em quantas linhas
+        // forem necessárias e a barra verde cresce junto.
+        const stTitleLines = wrapText((stage.title || '').toUpperCase(), fontBold, 8, contentWidth - 70 - 16);
+        const stageBarH = 11 + stTitleLines.length * 11; // 1 linha = 22, 2 linhas = 33
+        ensureSpace(stageBarH + 20);
 
-        // Cabeçalho da etapa
         page.drawRectangle({
-          x: margin, y: y - 22,
-          width: contentWidth, height: 22,
+          x: margin, y: y - stageBarH,
+          width: contentWidth, height: stageBarH,
           color: green
         });
         page.drawText(`ETAPA ${sIdx + 1}`, {
           x: margin + 8, y: y - 15,
           size: 8, font: fontBold, color: white
         });
-        const stTitle = (stage.title || '').toUpperCase();
-        page.drawText(stTitle.length > 55 ? stTitle.slice(0, 53) + '…' : stTitle, {
-          x: margin + 70, y: y - 15,
-          size: 8, font: fontBold, color: white
+        stTitleLines.forEach((ln, i) => {
+          page.drawText(ln, {
+            x: margin + 70, y: y - 15 - i * 11,
+            size: 8, font: fontBold, color: white
+          });
         });
-        y -= 28;
+        y -= stageBarH + 6;
 
         stage.items.forEach((item, iIdx) => {
-          ensureSpace(32);
+          // Título e descrição sem corte: quebram pela largura real da fonte
+          // (reservando o espaço do link/etiqueta à direita) e a linha cresce.
+          const textMaxW = contentWidth - 42 - 120;
+          const titleLines = wrapText(item.title || '', fontBold, 9, textMaxW);
+          const descLines = item.description
+            ? wrapText(item.description, font, 7, textMaxW)
+            : [];
+          const rowH = 10
+            + (titleLines.length - 1) * 12
+            + (descLines.length ? 12 + (descLines.length - 1) * 10 : 0)
+            + 10;
+          ensureSpace(rowH + 8);
           const seq = String(globalSeq).padStart(2, '0');
-          const rowY = y - 8;
+          const rowY = y - 10;
           const checkSize = 14;
           const checkX = margin + 3;
           const checkY = rowY - 3;
           const textX = margin + 42;
-          const titleText = item.title || '';
-          const displayTitle = titleText.length > 70 ? titleText.slice(0, 68) + '\u2026' : titleText;
-          const titleWidth = Math.min(
-            fontBold.widthOfTextAtSize(displayTitle, 9) + 8,
-            contentWidth - 110
-          );
 
           page.drawText(seq, {
             x: margin + 22, y: rowY,
             size: 9, font: fontBold, color: slate
           });
-          page.drawText(displayTitle, {
-            x: textX, y: rowY,
-            size: 9, font: fontBold, color: slate
+          titleLines.forEach((ln, i) => {
+            page.drawText(ln, {
+              x: textX, y: rowY - i * 12,
+              size: 9, font: fontBold, color: slate
+            });
           });
-          if (item.description) {
-            const desc = item.description.length > 80 ? item.description.slice(0, 78) + '\u2026' : item.description;
-            page.drawText(desc, {
-              x: textX, y: rowY - 12,
+          descLines.forEach((ln, i) => {
+            if (!ln) return;
+            page.drawText(ln, {
+              x: textX, y: rowY - (titleLines.length - 1) * 12 - 12 - i * 10,
               size: 7, font, color: lightSlate
             });
-          }
+          });
 
           const chkName = 'C' + sIdx + '_' + iIdx;
-          const stkName = 'S' + sIdx + '_' + iIdx;
+          // Uma tarja por linha do título, para riscar o título inteiro
+          // quando o usuário marcar o checkbox no leitor de PDF.
+          const stkNames = titleLines.map((_, li) => 'S' + sIdx + '_' + iIdx + '_' + li);
 
-          // Tarja = retângulo vermelho fino (campo texto readonly, altura 2.5)
-          try {
-            const strike = form.createTextField(stkName);
-            strike.enableReadOnly();
-            strike.setText(' ');
-            strike.addToPage(page, {
-              x: textX,
-              y: rowY + 2,
-              width: Math.max(40, titleWidth),
-              height: 2.5,
-              borderWidth: 0,
-              backgroundColor: red,
-              textColor: red,
-              fontSize: 1
-            });
-          } catch (e) {
-            console.warn('strike', e);
-          }
+          // Tarja = retângulo vermelho fino (campo texto readonly, altura 2.5).
+          // Nasce ESCONDIDA (hidden: true, flag Hidden da anotação): o PDF
+          // sai limpo em qualquer leitor, mesmo nos que não executam o
+          // JavaScript de abertura (Chrome, PDF.js, celular). Só aparece
+          // quando o usuário marca o □ — o JS do checkbox muda o display
+          // para visible. O JS de nível de documento continua como reforço.
+          stkNames.forEach((stkName, li) => {
+            try {
+              const strike = form.createTextField(stkName);
+              strike.enableReadOnly();
+              strike.setText(' ');
+              strike.addToPage(page, {
+                x: textX,
+                y: rowY - li * 12 + 2,
+                width: Math.max(40, fontBold.widthOfTextAtSize(titleLines[li], 9)),
+                height: 2.5,
+                borderWidth: 0,
+                backgroundColor: red,
+                textColor: red,
+                fontSize: 1,
+                hidden: true
+              });
+            } catch (e) {
+              console.warn('strike', e);
+            }
+          });
 
-          // Checkbox + JS
+          // Checkbox + JS — o checkbox NUNCA sai marcado no PDF, mesmo que o
+          // item esteja marcado no editor. A tarja só aparece quando o
+          // usuário marca o □ no Adobe Reader/Foxit.
           try {
             const checkBox = form.createCheckBox(chkName);
             checkBox.addToPage(page, {
@@ -1546,13 +1617,14 @@
               backgroundColor: white,
               color: red
             });
-            if (item.done) checkBox.check();
 
-            // Ação local no checkbox
+            // Ação local no checkbox: mostra/esconde todas as tarjas do item
             try {
               const js =
-                'var f=this.getField("' + stkName + '");' +
-                'if(f){f.display=(event.target.value=="Off")?display.hidden:display.visible;}';
+                'var names=' + JSON.stringify(stkNames) + ';' +
+                'for(var k=0;k<names.length;k++){' +
+                'var f=this.getField(names[k]);' +
+                'if(f){f.display=(event.target.value=="Off")?display.hidden:display.visible;}}';
               const actionDict = pdfDoc.context.obj({
                 Type: 'Action',
                 S: 'JavaScript',
@@ -1565,7 +1637,7 @@
               });
             } catch (eJs) {}
 
-            interactivePairs.push({ chk: chkName, stk: stkName, done: !!item.done });
+            interactivePairs.push({ chk: chkName, stkNames: stkNames });
           } catch (eChk) {
             console.warn('chk', eChk);
           }
@@ -1658,7 +1730,7 @@
             });
           }
 
-          y -= item.description ? 28 : 20;
+          y -= rowH;
           globalSeq++;
         });
 
@@ -1666,17 +1738,18 @@
       });
 
 
-      // JS no nível do documento: estado inicial das tarjas + reforço do toggle
+      // JS no nível do documento: TODAS as tarjas começam escondidas — o PDF
+      // sai limpo. Só aparecem quando o usuário marca o □ no leitor.
       try {
         var initLines = [];
         interactivePairs.forEach(function (p) {
-          if (!p.done) {
-            initLines.push('try{var f=this.getField("' + p.stk + '");if(f)f.display=display.hidden;}catch(e){}');
-          }
+          p.stkNames.forEach(function (stkName) {
+            initLines.push('try{var f=this.getField("' + stkName + '");if(f)f.display=display.hidden;}catch(e){}');
+          });
         });
-        // Função global de toggle (backup)
+        // Função global de toggle (backup) — aceita um campo ou uma lista
         initLines.push(
-          'function toggleStrike(chk,stk){try{var c=this.getField(chk);var f=this.getField(stk);if(c&&f){f.display=(c.value=="Off")?display.hidden:display.visible;}}catch(e){}}'
+          'function toggleStrike(chk,stk){try{var c=this.getField(chk);var names=(typeof stk==="string")?[stk]:stk;for(var k=0;k<names.length;k++){var f=this.getField(names[k]);if(c&&f){f.display=(c.value=="Off")?display.hidden:display.visible;}}}catch(e){}}'
         );
         if (initLines.length) {
           pdfDoc.addJavaScript('IfmaInit', initLines.join('\n'));
@@ -1686,34 +1759,7 @@
       }
 
       // ---------- Quadro de Despacho ----------
-      // Quebra o texto pela largura real da fonte (preserva parágrafos)
-      function wrapText(text, f, size, maxW) {
-        const out = [];
-        String(text).split(/\r?\n/).forEach((para) => {
-          const words = para.split(/\s+/).filter(Boolean);
-          if (!words.length) { out.push(''); return; }
-          let line = '';
-          words.forEach((w) => {
-            const test = line ? line + ' ' + w : w;
-            if (f.widthOfTextAtSize(test, size) <= maxW) {
-              line = test;
-            } else {
-              if (line) out.push(line);
-              // Palavra maior que a linha: quebra por caracteres
-              let rest = w;
-              while (f.widthOfTextAtSize(rest, size) > maxW) {
-                let n = rest.length - 1;
-                while (n > 1 && f.widthOfTextAtSize(rest.slice(0, n), size) > maxW) n--;
-                out.push(rest.slice(0, n));
-                rest = rest.slice(n);
-              }
-              line = rest;
-            }
-          });
-          out.push(line);
-        });
-        return out;
-      }
+      // wrapText() já foi definido no início de buildPdfBytes e é usado aqui.
 
       const dispSize = 7.5;
       const dispLineH = 10;
